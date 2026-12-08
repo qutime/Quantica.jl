@@ -2,6 +2,7 @@ using Quantica: Hamiltonian, ParametricHamiltonian, BarebonesOperator, OrbitalSl
       sites, nsites, nonsites, nhoppings, coordination, flat, hybrid, transform!, nnz, nonzeros, dcell, harmonics,
       parent_hamiltonian, call!, Serializer, AppliedSerializer, σ
 using Quantica.SparseArrays: sparse
+using StableRNGs: StableRNG
 
 @testset "basic hamiltonians" begin
     presets = (LatticePresets.linear, LatticePresets.square, LatticePresets.triangular, LatticePresets.honeycomb,
@@ -165,6 +166,51 @@ end
     @test h isa Hamiltonian{Float32,3,2}
     h = HP.twisted_bilayer_graphene(; twistindex = 0, rangeinterlayer = 2, interlayerdistance = 1, a0 = 1, hopintra = 2.7 * I, orbitals = 2, names = (:A, :B, :A´, :B´))
     @test h isa Hamiltonian{Float64,3,2}
+end
+
+@testset "DNA device matrix and site order" begin
+    h = HP.DNA(2, 0)  # Left contact, AT, AT, right contact
+
+    contact = [8.5 3.5; 3.5 8.5]
+    at = [8.24 0.5; 0.5 9.14]
+    V = [1.0 0.0; 0.0 1.0]
+    W = sqrt(3.5) * V
+    Z = zeros(2, 2)
+
+    expected = [contact  W   Z   Z
+                W        at  V   Z
+                Z        V   at  W
+                Z        Z   W   contact]
+
+    @test h[()] isa SparseMatrixCSC
+    @test h[()] == expected
+    @test Tuple.(sites(lattice(h))) == [(x, y) for x in 0:3 for y in (1, 0)]
+end
+
+@testset "DNA successive chains from one RNG" begin
+    rng = StableRNG(1)
+    first_chain = HP.DNA(2; rng)
+    second_chain = HP.DNA(2; rng)
+
+    # Indices 3:6 are the four DNA sites in upper/lower rung order.
+    @test diag(first_chain[()])[3:6] == [7.75, 8.87, 8.24, 9.14]   # GC, AT
+    @test diag(second_chain[()])[3:6] == [7.75, 8.87, 8.87, 7.75]  # GC, CG
+
+    # Two chains of two pairs must consume exactly four draws.
+    control = StableRNG(1)
+    for _ in 1:4
+        rand(control)
+    end
+    @test rand(rng) == rand(control)
+end
+
+@testset "DNA chain length" begin
+    @test size(HP.DNA(1, 0)[()]) == (6, 6)
+
+    for n in (0, -1)
+        @test_throws ArgumentError HP.DNA(n, 0)
+        @test_throws ArgumentError HP.DNA(n; rng = StableRNG(0))
+    end
 end
 
 @testset "siteselectors/hopselectors" begin

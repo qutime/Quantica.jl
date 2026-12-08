@@ -5,6 +5,7 @@
 module HamiltonianPresets
 
 using Quantica, LinearAlgebra
+import StableRNGs
 
 function graphene(; a0 = 0.246, range = neighbors(1), t0 = 2.7, β = 3, dim = 2, type = Float64, names = (:A, :B), kw...)
     lat = LatticePresets.honeycomb(; a0, dim, type, names)
@@ -53,6 +54,41 @@ function twisted_bilayer_graphene(;
         I * hopinter * exp(-3*(norm(dr)/a0 - interlayerdistance/a0)) * dr[3]^2/sum(abs2, dr)),
         range = rangeinterlayer)
     return combine(hbot, htop; coupling = modelinter)
+end
+
+DNA(Npairs::Integer, seed::Integer) = DNA(Npairs; rng=StableRNGs.StableRNG(seed))
+
+function DNA(Npairs::Integer; rng)
+    Npairs > 0 || Quantica.argerror("Expected a positive number of DNA pairs, got $Npairs")
+
+    A, T, C, G = 8.24, 9.14, 8.87, 7.75
+    function pair_energies(p)
+        p <= 0.25 && return (A, T)
+        p <= 0.50 && return (C, G)
+        p <= 0.75 && return (G, C)
+        return (T, A)
+    end
+    energies = [pair_energies(rand(rng)) for _ in 1:Npairs]
+
+    left = sublat((0, 1), (0, 0); name=:LeftContact)
+    dna = sublat([(x, y) for x in 1:Npairs for y in (1, 0)]; name=:DNA)
+    right = sublat((Npairs + 1, 1), (Npairs + 1, 0); name=:RightContact)
+    lat = lattice(left, dna, right)
+
+    base_energy(r) = energies[Int(r[1])][isone(r[2]) ? 1 : 2]
+    t_dna = 1.0
+    dna_hopping(r, dr) = iszero(dr[1]) ? 0.5 : t_dna
+    dna_terms = onsite(base_energy; sublats=:DNA) +
+        hopping(dna_hopping; sublats=:DNA => :DNA, range=1)
+
+    t0 = 3.5
+    contact_terms = onsite(8.5; sublats=(:LeftContact, :RightContact)) +
+        hopping(t0; sublats=(:LeftContact => :LeftContact,
+        :RightContact => :RightContact), range=1)
+    interfaces = hopping(sqrt(t0 * t_dna); range=1,
+        sublats=(:DNA => :LeftContact, :RightContact => :DNA))
+    model = dna_terms + contact_terms + plusadjoint(interfaces)
+    return hamiltonian(lat, model; orbitals=1)
 end
 
 end # module
