@@ -67,6 +67,27 @@ The currently implemented `GreenSolvers` (abbreviated as `GS`) are the following
 
   Uses a sparse `LU` factorization to compute the inverse of `⟨i|ω - H - Σ(ω)|j⟩`, where `Σ(ω)` is the self-energy from the contacts.
 
+- `GS.RGF(; slices = missing)`
+
+  For bounded devices, including devices with contacts. The solver builds slices by
+  breadth-first traversal or accepts ordered groups of site indices. It combines slices
+  when a longer-range hopping or contact requires it. Recursive sweeps are particularly
+  useful when the device has many narrow slices.
+
+  ```julia
+  lat = lattice(sublat((0,), (1,), (2,), (3,)))
+  h = hamiltonian(lat, hopping(-1))
+  z = 0.35 + 0.04im
+  gclosed = greenfunction(h, GS.RGF())
+  gclosed(z)[sites((), 1), sites((), 4)]
+
+  contact = @onsite(ω -> -0.5im)
+  device = h |> attach(contact; region = r -> r[1] == 0) |>
+                attach(contact; region = r -> r[1] == 3)
+  g = greenfunction(device, GS.RGF(; slices = [[1], [2, 3], [4]]))
+  gref = greenfunction(device, GS.SparseLU())
+  g(z)[2, 1] ≈ gref(z)[2, 1]
+  ```
 
 - `GS.Spectrum(; spectrum_kw...)`
 

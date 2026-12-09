@@ -31,6 +31,12 @@ using Quantica: Quantica, AbstractGreenSolver, I
 
 struct SparseLU <:AbstractGreenSolver end
 
+struct RGF{S} <: AbstractGreenSolver
+    slices::S
+end
+
+RGF(; slices = missing) = RGF(slices)
+
 struct Schur{T<:AbstractFloat,O<:NamedTuple} <: AbstractGreenSolver
     shift::T                      # Tunable parameter in algorithm, see Ω in scattering.pdf
     boundary::T                   # Cell index for boundary (float to allow boundary at Inf)
@@ -75,6 +81,8 @@ end # module
 const GS = GreenSolvers
 
 include("green/sparselu.jl")
+include("green/rgf.jl")
+apply(s::GS.RGF, h::AbstractHamiltonian, contacts::Contacts) = rgf_apply(s.slices, h, contacts)
 include("green/spectrum.jl")
 include("green/schur.jl")
 include("green/kpm.jl")

@@ -169,6 +169,63 @@ using LinearAlgebra
     @test g[sites(1), sites(1:2)](2I) == SA[2 0]  # doesn't throw
 end
 
+@testset "RGF observables" begin
+    τz = SA[1 0; 0 -1]
+    τx = SA[0 1; 1 0]
+    model = onsite(0.25 * τz + 0.12 * τx) - hopping(0.7 * τz)
+    h = LP.linear() |> hamiltonian(model, orbitals = 2) |>
+        supercell(4) |> supercell
+    left = @onsite((ω; γL = 0.3, ΔL = 0.08) -> -im * γL * I + ΔL * τx)
+    right = @onsite((ω; γR = 0.25) -> -im * γR * I)
+    oh = h |>
+        attach(left, region = r -> r[1] == 0) |>
+        attach(right, region = r -> r[1] == 3)
+    groups = [[i] for i in 1:4]
+    grgf = greenfunction(oh, GS.RGF(slices = groups))
+    glu = greenfunction(oh, GS.SparseLU())
+    ω = 0.2
+
+    allsites = sites((), 1:4)
+    grgfω = Quantica.call!(grgf, ω)
+    rgfslicer = Quantica.slicer(grgfω)
+    @test isempty(rgfslicer.diagonal)
+    @test grgfω[2, 1] ≈ glu(ω)[2, 1]
+    @test isempty(rgfslicer.diagonal)
+
+    diagorbs = Quantica.orbrows(grgf[allsites])
+    diagblocks = Quantica.getindex_diag(grgfω, diagorbs, missing)
+    expectednnz = sum(length(rng)^2 for rng in Quantica.orbranges(diagorbs))
+    @test Quantica.nnz(diagblocks) == expectednnz
+    @test length(rgfslicer.diagonal) == length(groups)
+
+    # Exercise transmission before requesting diagonal blocks from its independent solution.
+    Trgf = transmission(grgf[2, 1])(ω)
+    Tlu = transmission(glu[2, 1])(ω)
+    @test Trgf ≈ Tlu
+    @test Trgf >= 0
+
+    gluω = glu(ω)
+    full = Matrix(gluω[allsites, allsites])
+    expectedorbital = -imag.(diag(full)) ./ π
+    kernel = τx + τz
+    expectedkernel = [
+        -imag(tr(gluω[sites((), i), sites((), i)] * kernel)) / π for i in 1:4
+    ]
+    ρorbital = ldos(grgf[allsites])(ω)
+    ρkernel = ldos(grgf[allsites], kernel = kernel)(ω)
+    @test ρorbital ≈ expectedorbital
+    @test ρorbital ≈ ldos(glu[allsites])(ω)
+    @test ρkernel ≈ expectedkernel
+    @test ρkernel ≈ ldos(glu[allsites], kernel = kernel)(ω)
+
+    for contacts in ((1,), (1, 2))
+        Grgf = conductance(grgf[contacts...]; nambu = true)(ω)
+        Glu = conductance(glu[contacts...]; nambu = true)(ω)
+        @test isfinite(Grgf)
+        @test Grgf ≈ Glu
+    end
+end
+
 @testset "meanfield" begin
     oh = LP.honeycomb() |> hamiltonian(hopping(SA[1 im; -im -1]) - onsite(SA[1 0; 0 -1], sublats = :A), orbitals = 2) |> supercell((1,-1))
     g = oh |> greenfunction

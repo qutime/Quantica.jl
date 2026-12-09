@@ -1831,6 +1831,11 @@ solvers. The alias `GS` can be used in place of `GS`. Currently supported solver
 possible keyword arguments are
 
 - `GS.SparseLU()` : Direct inversion solver for 0D Hamiltonians using a `SparseArrays.lu(hmat)` factorization
+- `GS.RGF(; slices = missing)` computes Green blocks for bounded (0D) devices by recursive
+  sweeps. By default it builds breadth-first layers of sites. To set the order, provide a
+  collection of nonempty groups of site indices that covers each site exactly once.
+  Each site retains all its orbitals. The solver merges slice intervals as needed for
+  longer-range bonds and nonlocal contact self-energies. Narrow slices favor this solver.
 - `GS.Spectrum(; spectrum_kw...)` : Diagonalization solver for 0D AbstractHamiltonians using `spectrum(h; spectrum_kw...)`
     - `spectrum_kw...` : keyword arguments passed on to `spectrum`
     - Contact self-energies are supported, even if they depend on parameters.

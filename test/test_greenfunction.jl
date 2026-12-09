@@ -293,6 +293,199 @@ end
     end
 end
 
+@testset "RGF finite devices and slice layouts" begin
+    hsingle = LP.linear() |>
+        hamiltonian(onsite(SA[0.2 0.1im; -0.1im -0.3]), orbitals = 2) |>
+        supercell
+    ωsingle = 0.4 + 0.2im
+    expected = inv(ωsingle * I - Matrix(hsingle[()]))
+    @test Matrix(greenfunction(hsingle, GS.RGF())(ωsingle)[]) ≈ expected
+    @test Matrix(greenfunction(hsingle, GS.RGF(slices = [[1]]))(ωsingle)[]) ≈
+        expected
+
+    hperiodic = LP.linear() |> hopping(1)
+    @test_throws ArgumentError greenfunction(hperiodic, GS.RGF())
+
+    lat = lattice(
+        sublat(2, name = :C),
+        sublat(0, name = :A),
+        sublat(1, name = :B),
+        sublat(5, name = :D),
+    )
+    hab = SA[1+im 0; 0 0.5-im; 0.2im 0.1]
+    hbc = SA[0.4+0.2im -0.3im 0.1]
+    model = onsite(0.1I) +
+        plusadjoint(hopping(hab, sublats = :A => :B, range = (0.9, 1.1))) +
+        plusadjoint(hopping(hbc, sublats = :B => :C, range = (0.9, 1.1)))
+    h = hamiltonian(lat, model, orbitals = (1, 2, 3, 2))
+    groups = [[2], [3], [1], [4]]
+    gauto = greenfunction(h, GS.RGF())
+    ggrouped = greenfunction(h, GS.RGF(slices = groups))
+    glu = greenfunction(h, GS.SparseLU())
+    ω = 0.4 + 0.3im
+    gautoω, ggroupedω, gluω = gauto(ω), ggrouped(ω), glu(ω)
+    allsites = sites((), 1:4)
+    expected = inv(ω * I - Matrix(h[()]))
+    @test Matrix(gautoω[allsites, allsites]) ≈ expected
+    @test Matrix(ggroupedω[allsites, allsites]) ≈ expected
+    @test Matrix(ggroupedω[allsites, allsites]) ≈ Matrix(gluω[allsites, allsites])
+
+    slices = map(group -> sites((), group), groups)
+    for row in slices, col in slices
+        @test ggroupedω[row, col] ≈ gluω[row, col]
+    end
+    noncontiguous = sites((), (4, 2))
+    @test ggroupedω[noncontiguous, noncontiguous] ≈
+        gluω[noncontiguous, noncontiguous]
+    @test iszero(ggroupedω[sites((), 4), sites((), 1:3)])
+
+    badgroups = (
+        [[1], [2, 3]],
+        [[1, 2], Int[], [3, 4]],
+        [[1], [2], [3], [4, 5]],
+        [[1], [2, 3], [3, 4]],
+    )
+    for bad in badgroups
+        @test_throws ArgumentError greenfunction(h, GS.RGF(slices = bad))
+    end
+end
+
+@testset "RGF coherent and directional regular contacts" begin
+    h = LP.linear() |> onsite(0.15) - hopping(0.8) |> supercell(5) |> supercell
+    spanning = @onsite((ω; γ = 0.2) -> 0.1 - im * γ) +
+        @hopping((ω, r, dr; λ = 0) -> λ * (0.3 + 0.2im), range = (1.9, 2.1))
+    overlap = @onsite((ω; η = 0.1) -> -0.05 - im * η)
+    oh = h |>
+        attach(spanning, region = r -> 1 <= r[1] <= 3) |>
+        attach(overlap, region = r -> r[1] == 2)
+    groups = [[i] for i in 1:5]
+    grgf = greenfunction(oh, GS.RGF(slices = groups))
+    gauto = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    allsites = sites((), 1:5)
+    H = Matrix(h[()])
+
+    ω0 = 0.35 + 0.12im
+    glu0 = glu(ω0; λ = 0)
+    Σ0 = zeros(ComplexF64, 5, 5)
+    Σ0[2:4, 2:4] .+= selfenergy(glu0, 1)
+    Σ0[3:3, 3:3] .+= selfenergy(glu0, 2)
+    expected0 = inv(ω0 * I - H - Σ0)
+
+    ω1 = 0.55 + 0.18im
+    glu1 = glu(ω1; λ = 1)
+    Σ1 = zeros(ComplexF64, 5, 5)
+    Σ1[2:4, 2:4] .+= selfenergy(glu1, 1)
+    Σ1[3:3, 3:3] .+= selfenergy(glu1, 2)
+    expected1 = inv(ω1 * I - H - Σ1)
+
+    grgf0 = grgf(ω0; λ = 0)
+    grgf1 = grgf(ω1; λ = 1)
+    @test Matrix(grgf1[allsites, allsites]) ≈ expected1
+    @test Matrix(gauto(ω1; λ = 1)[allsites, allsites]) ≈ expected1
+    # Query the first result after the second call to catch aliased reconstruction data.
+    @test Matrix(grgf0[allsites, allsites]) ≈ expected0
+
+    for (i, j) in ((1, 2), (2, 1), (4, 5), (5, 4))
+        row, col = sites((), i), sites((), j)
+        @test grgf1[row, col] ≈ expected1[i:i, j:j]
+    end
+
+    hdirectional = LP.linear() |> onsite(0.1) - hopping(0.7) |>
+        supercell(4) |> supercell
+    σmodel = @hopping((ω, i, j) -->
+        ifelse(ind(i) < ind(j), 0.2 + 0.3im, -0.4 + 0.1im), range = 1)
+    ohdirectional = hdirectional |>
+        attach(σmodel, region = r -> 1 <= r[1] <= 2)
+    grgf = greenfunction(ohdirectional, GS.RGF(slices = [[1], [2], [3], [4]]))
+    glu = greenfunction(ohdirectional, GS.SparseLU())
+    ω = 0.6 + 0.15im
+    gluω = glu(ω)
+    Σcontact = Matrix(selfenergy(gluω, 1))
+    @test Σcontact == ComplexF64[0 0.2 + 0.3im; -0.4 + 0.1im 0]
+    Σ = zeros(ComplexF64, 4, 4)
+    Σ[2:3, 2:3] .= Σcontact
+    expected = inv(ω * I - Matrix(hdirectional[()]) - Σ)
+    grgfω = grgf(ω)
+    for (i, j) in ((2, 3), (3, 2))
+        row, col = sites((), i), sites((), j)
+        @test grgfω[row, col] ≈ expected[i:i, j:j]
+        @test grgfω[row, col] ≈ gluω[row, col]
+    end
+end
+
+@testset "RGF extended lead physical projection" begin
+    h = LP.linear() |> onsite(0.2) - hopping(0.7) |> supercell(6) |> supercell
+    glead = LP.linear() |> onsite(0.4) - hopping(1) |>
+        greenfunction(GS.Schur(boundary = 0))
+    endpoint(r) = r[1] == 1 || r[1] == 4
+    oh = h |> attach(glead, hopping(0.6, range = Inf), region = endpoint)
+    groups = [[i] for i in 1:6]
+    grgf = greenfunction(oh, GS.RGF(slices = groups))
+    gauto = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    ω = 0.3 + 0.2im
+
+    gluω = Quantica.call!(glu, ω)
+    invgreen = Quantica.inverse_green(Quantica.solver(parent(gluω)))
+    augmented = Matrix(Quantica.matrix(invgreen))
+    nphysical = Quantica.flatsize(h)
+    expected = inv(augmented)[1:nphysical, 1:nphysical]
+    @test size(augmented, 1) > nphysical
+
+    grgfω = grgf(ω)
+    allsites = sites((), 1:6)
+    @test size(grgfω[]) == (nphysical, nphysical)
+    @test Matrix(grgfω[]) ≈ expected
+    @test Matrix(gauto(ω)[]) ≈ expected
+    @test Matrix(grgfω[allsites, allsites]) ≈ expected
+
+    contactsites = [2, 5]
+    @test size(grgfω[1]) == (2, 2)
+    @test Matrix(grgfω[1]) ≈ expected[contactsites, contactsites]
+    @test Matrix(grgfω[:]) ≈ expected[contactsites, contactsites]
+    for (i, j) in ((1, 2), (2, 1), (5, 6), (6, 5))
+        row, col = sites((), i), sites((), j)
+        @test grgfω[row, col] ≈ expected[i:i, j:j]
+    end
+end
+
+@testset "RGF singular pivots, copies and precision" begin
+    hpivot = LP.linear() |> hopping(1) |> supercell(2) |> supercell
+    gpivot = greenfunction(hpivot, GS.RGF(slices = [[1], [2]]))
+    ω0 = 0.0 + 0.0im
+    @test Matrix(gpivot(ω0)[]) ≈ inv(ω0 * I - Matrix(hpivot[()]))
+
+    hsingular = LP.linear() |> onsite(0) |> supercell
+    gsingular = greenfunction(hsingular, GS.RGF())
+    @test_throws ArgumentError gsingular(ω0)
+    @test_throws "ω = $ω0" gsingular(ω0)
+    ωlater = 0.4 + 0.2im
+    @test Matrix(gsingular(ωlater)[]) ≈ inv(ωlater * I - Matrix(hsingular[()]))
+
+    for T in (Float32, Float64)
+        h = LP.linear(type = T) |> onsite(T(0.2)) - hopping(T(0.7)) |>
+            supercell(3) |> supercell
+        ω = complex(T(0.3), T(0.1))
+        grgfω = greenfunction(h, GS.RGF())(ω)
+        gluω = greenfunction(h, GS.SparseLU())(ω)
+        @test eltype(grgfω[]) === Complex{T}
+        @test grgfω[] ≈ gluω[]
+    end
+
+    h = LP.linear() |> @onsite((; μ = 0.1) -> μ) - hopping(0.8) |>
+        supercell(4) |> supercell
+    g = greenfunction(h, GS.RGF())
+    gcopy = Quantica.minimal_callsafe_copy(g)
+    ω1, ω2 = 0.2 + 0.1im, 0.7 + 0.2im
+    g1 = Quantica.call!(g, ω1; μ = 0.15)
+    g2 = Quantica.call!(gcopy, ω2; μ = -0.2)
+    expected1 = inv(ω1 * I - Matrix(h(; μ = 0.15)[()]))
+    expected2 = inv(ω2 * I - Matrix(h(; μ = -0.2)[()]))
+    @test Matrix(g1[]) ≈ expected1
+    @test Matrix(g2[]) ≈ expected2
+end
+
 @testset "greenfunction aliasing" begin
     # Issue #267
     g = LP.linear() |> hamiltonian(@hopping((; q = 1) -> q*I), orbitals = 2) |> greenfunction
