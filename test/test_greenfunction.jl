@@ -272,6 +272,27 @@ end
     @test gmat[c] isa Matrix
 end
 
+@testset "SparseLU symbolic reuse across energies" begin
+    h = LP.linear() |> hopping(1) |> supercell(4) |> supercell
+    g = greenfunction(h, GS.SparseLU())
+    ω1, ω2 = 0.2 + 0.1im, 0.8 + 0.1im
+    g1, g2 = g(ω1), g(ω2)
+
+    F1 = Quantica.slicer(g1).fact
+    F2 = Quantica.slicer(g2).fact
+    @test F1.symbolic === F2.symbolic
+    @test F1.numeric !== F2.numeric
+    @test F1.nzval !== F2.nzval
+
+    # Read both blocks after the second solve to catch overwriting of the first.
+    H = Matrix(h[()])
+    left, right = sites((), 1:2), sites((), 3:4)
+    for (gω, ω) in ((g1, ω1), (g2, ω2))
+        G = inv(ω * I - H)
+        @test gω[right, left] ≈ G[3:4, 1:2]
+    end
+end
+
 @testset "greenfunction aliasing" begin
     # Issue #267
     g = LP.linear() |> hamiltonian(@hopping((; q = 1) -> q*I), orbitals = 2) |> greenfunction

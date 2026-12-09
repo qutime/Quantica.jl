@@ -5,9 +5,13 @@
 #region
 
 # invgreen aliases contacts (they are not implemented through a TMatrixSlicer)
-struct AppliedSparseLUGreenSolver{C} <: AppliedGreenSolver
+mutable struct AppliedSparseLUGreenSolver{C} <: AppliedGreenSolver
     invgreen::InverseGreenBlockSparse{C}    # aliases parent contacts
+    prototype::Union{Nothing,SparseArrays.UMFPACK.UmfpackLU{ComplexF64,Int}}
 end
+
+AppliedSparseLUGreenSolver(invgreen::InverseGreenBlockSparse) =
+    AppliedSparseLUGreenSolver(invgreen, nothing)
 
 mutable struct SparseLUGreenSlicer{C} <:GreenSlicer{C}
     fact::SparseArrays.UMFPACK.UmfpackLU{ComplexF64,Int}  # of full system plus extended orbs
@@ -77,7 +81,16 @@ function build_slicer(s::AppliedSparseLUGreenSolver{C}, g, ω, Σblocks, contact
     igmat = matrix(invgreen)
 
     fact = try
-        lu(igmat)
+        prototype = s.prototype
+        if isnothing(prototype)
+            F = lu(igmat)
+            s.prototype = F
+            F
+        else
+            F = copy(prototype)
+            F.nzval = ComplexF64.(nonzeros(igmat))
+            lu!(F; reuse_symbolic=true)
+        end
     catch
         argerror("Encountered a singular G⁻¹(ω) at ω = $ω, cannot factorize")
     end

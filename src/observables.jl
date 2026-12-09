@@ -285,11 +285,14 @@ currentcontact(G) = G.i
 
 biascontact(G) = G.j
 
-function (G::Conductance)(ω; params...)
+function (G::Conductance)(ω, scale_for_transmission::Bool = false; params...)
     τe, τz = G.τezdiag
-    GΓGΓτ, gʳⱼᵢ, Γi = GΓGΓτ_gr_Γ(G, τz, ω; params...)
+    GΓGΓτ, gʳⱼᵢ, Γi, s = GΓGΓτ_gr_Γ(G, τz, ω, scale_for_transmission; params...)
     # the -Tr{GʳΓⁱτzGᵃΓʲτₑ} term
     cond = - real(trace_tau(GΓGΓτ, τe))        # simple trace if τe is missing
+    if scale_for_transmission
+        cond = BigFloat(s)^2 * cond
+    end
     if G.i == G.j
         # add the Tr(i(Gʳ-Gᵃ)Γⁱτₑ) term
         gmg = gʳⱼᵢ
@@ -301,17 +304,24 @@ function (G::Conductance)(ω; params...)
     return cond
 end
 
-function GΓGΓτ_gr_Γ(G::Conductance, τ, ω; params...)
+function GΓGΓτ_gr_Γ(G::Conductance{T}, τ, ω, scale_for_transmission::Bool = false;
+                     params...) where {T}
     gω = call!(G.g, ω; params...)
     gʳⱼᵢ = gω[G.j, G.i]
-    gᵃᵢⱼ = gʳⱼᵢ'
+
+    s = scale_for_transmission ? norm(gʳⱼᵢ) : one(T)
+    B = scale_for_transmission && !iszero(s) ? gʳⱼᵢ ./ s : gʳⱼᵢ
+
     Γi = selfenergy!(G.Γ, gω, G.i; onlyΓ = true)
-    mul!(G.GrΓi, gʳⱼᵢ, Γi)
+    mul!(G.GrΓi, B, Γi)
+
     Γj = G.i == G.j ? Γi : selfenergy!(G.Γ, gω, G.j; onlyΓ = true)
-    mul!(G.GaΓj, gᵃᵢⱼ, Γj)
-    mul_tau!(G.GrΓi, τ)                        # no-op if τ is missing
+    mul!(G.GaΓj, B', Γj)
+
+    mul_tau!(G.GrΓi, τ)             # no-op if τ is missing
     mul!(G.GΓGΓ, G.GrΓi, G.GaΓj)
-    return G.GΓGΓ, gʳⱼᵢ, Γi
+
+    return G.GΓGΓ, gʳⱼᵢ, Γi, s
 end
 
 #endregion
@@ -338,11 +348,10 @@ end
 
 Base.parent(t::Transmission) = t.conductance
 
-function (T::Transmission)(ω; params...)
-    G = T.conductance
-    GΓGΓ, _, _ = GΓGΓτ_gr_Γ(G, missing, ω; params...)
+function (T::Transmission)(ω, scale_for_transmission::Bool = false; params...)
+    GΓGΓ, _, _, s = GΓGΓτ_gr_Γ(parent(T), missing, ω, scale_for_transmission; params...)
     t = real(tr(GΓGΓ))
-    return t
+    return scale_for_transmission ? BigFloat(s)^2 * t : t
 end
 
 #endregion
