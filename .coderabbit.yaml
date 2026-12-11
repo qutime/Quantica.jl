@@ -1,0 +1,95 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+
+reviews:
+  profile: "assertive"
+
+  # Manual reviews only
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+
+  path_filters:
+    - "!**/.aws/**"
+    - "!**/.ssh/**"
+    - "!**/.netrc"
+    - "!**/.reviews/**"
+    # Credentials and sensitive files
+    - "!**/.env*"
+    - "!**/credentials.json"
+    - "!**/secrets.json"
+    - "!**/secrets/**"
+    - "!**/*.pem"
+    - "!**/*.key"
+    - "!**/*.p12"
+    - "!**/*.pfx"
+    - "!**/config.local.*"
+    - "!**/settings.local.*"
+
+    # Dependencies
+    - "!**/node_modules/**"
+    - "!**/.venv/**"
+
+    # Cache and temporary files
+    - "!**/__pycache__/**"
+    - "!**/.cache/**"
+    - "!**/.tmp/**"
+    - "!**/.ipynb_checkpoints/**"
+    - "!**/*.log"
+
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Perform a thorough, evidence-based code review.
+
+        Correctness:
+        - Identify bugs, logic errors, and unintended behavior.
+        - Check edge cases and boundary conditions.
+        - Verify input validation and error handling.
+        - Identify potential regressions.
+
+        Security:
+        - Identify security vulnerabilities.
+        - Check authentication and authorization where applicable.
+        - Detect hardcoded credentials and unsafe data handling.
+        - Identify insecure dependencies and configurations.
+
+        Architecture and maintainability:
+        - Respect existing architectural decisions and project conventions.
+        - Identify unnecessary complexity and code duplication.
+        - Check separation of concerns and modularity.
+        - Prefer simple, readable, and maintainable solutions.
+        - Avoid unnecessary abstractions and overengineering.
+
+        Performance:
+        - Identify unnecessary computations and allocations.
+        - Check resource management.
+        - Identify scalability and concurrency issues.
+        - Avoid premature optimization.
+
+        Testing:
+        - Identify missing or inadequate test coverage.
+        - Check edge cases, failure scenarios, and regressions.
+        - Evaluate test correctness and reliability.
+
+        Documentation:
+        - Check documentation accuracy and consistency.
+        - Identify outdated comments and misleading descriptions.
+        - Verify that public interfaces are adequately documented.
+
+        Project-specific conventions:
+        - Respect applicable repository guidance, including AGENTS.md.
+        - Follow language-specific and framework-specific best practices.
+        - Respect source-of-truth and generated-file conventions.
+        - Do not recommend unrelated architectural changes.
+
+        Review findings:
+        - Prioritize critical bugs and security vulnerabilities.
+        - Distinguish confirmed issues from potential concerns.
+        - Explain the cause, impact, and recommended correction.
+        - Provide actionable suggestions supported by code evidence.
+        - Avoid speculative findings and purely subjective preferences.
+        - Avoid duplicate findings and unnecessary stylistic comments.
+        - Do not claim validation or test execution without evidence.
+        - Recommend minimal changes that address the underlying problem.
