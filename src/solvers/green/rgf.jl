@@ -124,6 +124,44 @@ function rgf_site_adjacency(H)
     return neighbors
 end
 
+function rgf_components(neighbors)
+    found = falses(length(neighbors))
+    components = Vector{Int}[]
+    for root in eachindex(neighbors)
+        found[root] && continue
+        component = [root]
+        found[root] = true
+        for i in component, j in neighbors[i]
+            found[j] && continue
+            found[j] = true
+            push!(component, j)
+        end
+        push!(components, component)
+    end
+    return components
+end
+
+function rgf_distances!(dist, neighbors, component, seeds)
+    dist[component] .= -1
+    queue = collect(seeds)
+    dist[queue] .= 0
+    for i in queue, j in neighbors[i]
+        dist[j] < 0 || continue
+        dist[j] = dist[i] + 1
+        push!(queue, j)
+    end
+    return queue
+end
+
+function rgf_bfs_layers(dist, neighbors, component, seeds)
+    queue = rgf_distances!(dist, neighbors, component, seeds)
+    layers = [Int[] for _ in 0:dist[last(queue)]]
+    for i in queue
+        push!(layers[dist[i] + 1], i)
+    end
+    return layers
+end
+
 function rgf_breadth_first_slices(H, contacts)
     neighbors = rgf_site_adjacency(H)
     contactsites = falses(length(neighbors))
@@ -132,42 +170,246 @@ function rgf_breadth_first_slices(H, contacts)
             contactsites[i] = true
         end
     end
-    found = falses(length(neighbors))
-    layers = zeros(Int, length(neighbors))
-    component, queue = Int[], Int[]
+    dist = zeros(Int, length(neighbors))
     slices = Vector{Int}[]
-    for root in eachindex(neighbors)
-        found[root] && continue
-        empty!(component)
-        empty!(queue)
-        push!(component, root)
-        found[root] = true
-        # Discover the component so that all its first-contact sites can seed the BFS.
+    for component in rgf_components(neighbors)
+        seeds = filter(i -> contactsites[i], component)
+        isempty(seeds) && push!(seeds, first(component))
+        append!(slices, rgf_bfs_layers(dist, neighbors, component, seeds))
+    end
+    return slices
+end
+
+function rgf_bisect_work(adj, weights)
+    sliceof = zeros(Int, length(adj))
+    leftdist, rightdist = fill(-1, length(adj)), fill(-1, length(adj))
+    queue, free = Int[], Int[]
+    return (; adj, weights, sliceof, leftdist, rightdist, queue, free)
+end
+
+# Wimmer–Richter recursive bisection with fixed boundary footprints.
+function rgf_bisect(adj, component, left, right, weights, work = rgf_bisect_work(adj, weights))
+    (; sliceof, leftdist, rightdist) = work
+    sliceof[component] .= 0
+    rgf_distances!(leftdist, adj, component, left)
+    d = minimum(i -> leftdist[i], right)
+
+    if d == 1
+        rgf_distances!(rightdist, adj, component, right)
+        rgf_bisect_assign!(work, component, 1, 2, (0, 0), (1, 1))
+    else
+        for i in left
+            sliceof[i] = 1
+        end
+        for i in right
+            sliceof[i] = d + 1
+        end
+        interior = Int[]
         for i in component
-            contactsites[i] && push!(queue, i)
-            for j in neighbors[i]
-                found[j] && continue
-                found[j] = true
-                push!(component, j)
-            end
+            iszero(sliceof[i]) || continue
+            sliceof[i] = 2
+            push!(interior, i)
         end
-        isempty(queue) && push!(queue, root)
-        for i in queue
-            layers[i] = 1
+        rgf_bisect_region!(work, interior, 2, d - 1)
+    end
+
+    groups = [Int[] for _ in 1:(d + 1)]
+    for i in component
+        push!(groups[sliceof[i]], i)
+    end
+    foreach(sort!, groups)
+    return groups
+end
+
+function rgf_bisect_region!(work, sites, lo, nlevels)
+    nlevels == 1 && return nothing
+    (; sliceof, leftdist, rightdist) = work
+    nleft = nlevels ÷ 2
+    nright = nlevels - nleft
+    mid = lo + nleft
+
+    rgf_bisect_inward!(work, leftdist, sites, lo, true)
+    rgf_bisect_inward!(work, rightdist, sites, lo, false)
+    levels = (nleft, nright)
+    rgf_bisect_assign!(work, sites, lo, mid, levels, levels)
+
+    # Subdivide one site buffer so each recursive call scans only its own region.
+    stop = 0
+    for k in eachindex(sites)
+        i = sites[k]
+        sliceof[i] == lo || continue
+        stop += 1
+        sites[stop], sites[k] = i, sites[stop]
+    end
+    rgf_bisect_region!(work, view(sites, 1:stop), lo, nleft)
+    rgf_bisect_region!(work, view(sites, (stop + 1):length(sites)), mid, nright)
+    return nothing
+end
+
+function rgf_bisect_inward!(work, dist, sites, lo, fromleft)
+    (; adj, sliceof, queue) = work
+    empty!(queue)
+    # Each region is labelled by its first level. Seed across its outer cut only.
+    for i in sites
+        dist[i] = typemax(Int)
+        for j in adj[i]
+            label = sliceof[j]
+            touches = fromleft ? 0 < label < lo : label > lo
+            touches || continue
+            dist[i] = 1
+            push!(queue, i)
+            break
         end
-        offset = length(slices)
-        for i in queue
-            k = offset + layers[i]
-            k > length(slices) && push!(slices, Int[])
-            push!(slices[k], i)
-            for j in neighbors[i]
-                iszero(layers[j]) || continue
-                layers[j] = layers[i] + 1
-                push!(queue, j)
+    end
+    for i in queue
+        nextdist = dist[i] + 1
+        for j in adj[i]
+            sliceof[j] == lo && dist[j] == typemax(Int) || continue
+            dist[j] = nextdist
+            push!(queue, j)
+        end
+    end
+    return nothing
+end
+
+function rgf_bisect_assign!(work, sites, lo, hi, depths, levels)
+    (; weights, sliceof, leftdist, rightdist, free) = work
+    leftdepth, rightdepth = depths
+    nleft, nright = levels
+    empty!(free)
+    total = sum(i -> weights[i], sites)
+    leftweight = rightweight = zero(total)
+    for i in sites
+        if leftdist[i] <= leftdepth
+            sliceof[i] = lo
+            leftweight += weights[i]
+        elseif rightdist[i] <= rightdepth
+            sliceof[i] = hi
+            rightweight += weights[i]
+        else
+            push!(free, i)
+        end
+    end
+    isempty(free) && return nothing
+
+    # Forced sites determine the feasible balance before the two BFSs can compete.
+    lefttarget = total / (nleft + nright) * nleft
+    righttarget = total - lefttarget
+    sort!(free; by = i -> (min(leftdist[i], rightdist[i]), i))
+    for i in free
+        w = weights[i]
+        leftroom = lefttarget - leftweight
+        rightroom = righttarget - rightweight
+        takeleft = if leftroom <= 0
+            false
+        elseif rightroom <= 0
+            true
+        elseif w <= min(leftroom, rightroom) || leftroom == rightroom
+            leftdist[i] <= rightdist[i]
+        else
+            leftroom > rightroom
+        end
+        if takeleft
+            sliceof[i] = lo
+            leftweight += w
+        else
+            sliceof[i] = hi
+            rightweight += w
+        end
+    end
+    return nothing
+end
+
+# Split physical footprints at bare component boundaries. Within each component,
+# overlapping contacts form one boundary for ordering, in registration order.
+function rgf_component_footprints(components, footprints)
+    componentof = zeros(Int, sum(length, components))
+    for (k, sites) in enumerate(components)
+        componentof[sites] .= k
+    end
+    boundaries = [Vector{Int}[] for _ in components]
+    for sites in footprints
+        pieces = Dict{Int,Vector{Int}}()
+        for i in sites
+            push!(get!(Vector{Int}, pieces, componentof[i]), i)
+        end
+        for (k, piece) in pieces
+            groups = boundaries[k]
+            shared = findall(g -> !isdisjoint(g, piece), groups)
+            if isempty(shared)
+                push!(groups, piece)
+            else
+                group = groups[first(shared)]
+                union!(group, piece)
+                for j in Iterators.drop(shared, 1)
+                    union!(group, groups[j])
+                end
+                deleteat!(groups, shared[2:end])
             end
         end
     end
-    return slices
+    return boundaries
+end
+
+function rgf_single_boundary(neighbors, component, sites, weights, work)
+    dist = work.leftdist
+    length(sites) == length(component) && return [sites]
+    rgf_distances!(dist, neighbors, component, sites)
+    farthest = argmin(i -> (-dist[i], i), component)
+    return rgf_bisect(neighbors, component, sites, [farthest], weights, work)
+end
+
+function rgf_virtual_boundaries(neighbors, component, groups, dist, dist´)
+    # Ties keep the earliest registered pair, and then favor its first boundary.
+    pair, longest = (1, 2), -1
+    for a in 1:length(groups)-1
+        rgf_distances!(dist, neighbors, component, groups[a])
+        for b in a+1:length(groups)
+            d = minimum(i -> dist[i], groups[b])
+            if d > longest
+                pair, longest = (a, b), d
+            end
+        end
+    end
+    a, b = pair
+    left, right = copy(groups[a]), copy(groups[b])
+    rgf_distances!(dist, neighbors, component, left)
+    rgf_distances!(dist´, neighbors, component, right)
+    for (k, group) in enumerate(groups)
+        (k == a || k == b) && continue
+        d = minimum(i -> dist[i], group)
+        d´ = minimum(i -> dist´[i], group)
+        append!(d <= d´ ? left : right, group)
+    end
+    return left, right
+end
+
+function rgf_contact_slices(neighbors, components, footprints, weights)
+    boundaries = rgf_component_footprints(components, footprints)
+    work = rgf_bisect_work(neighbors, weights)
+    (; leftdist, rightdist) = work
+    slices, alternative = Vector{Int}[], nothing
+    for (component, groups) in zip(components, boundaries)
+        if isempty(groups)
+            levels = rgf_bfs_layers(leftdist, neighbors, component, (first(component),))
+        elseif length(groups) == 1
+            levels = rgf_single_boundary(neighbors, component, only(groups), weights, work)
+        elseif length(groups) == 2
+            levels = rgf_bisect(neighbors, component, groups[1], groups[2], weights, work)
+        else
+            left, right = rgf_virtual_boundaries(neighbors, component, groups, leftdist, rightdist)
+            levels = rgf_bisect(neighbors, component, left, right, weights, work)
+            allsites = reduce(vcat, groups)
+            levels´ = rgf_single_boundary(neighbors, component, allsites, weights, work)
+            isnothing(alternative) && (alternative = copy(slices))
+            append!(alternative, levels´)
+        end
+        append!(slices, levels)
+        if !isnothing(alternative) && length(groups) <= 2
+            append!(alternative, levels)
+        end
+    end
+    return slices, alternative
 end
 
 function rgf_orbital_maps(groups, norbs)
@@ -311,17 +553,39 @@ end
 #region ## Solver API ##
 
 needs_omega_shift(::AppliedRGFGreenSolver) = true
+inverse_green(s::AppliedRGFGreenSolver) = s.invgreen
+rgf_groups(layout::RGFLayout) = layout.groups
+rgf_groups(s::AppliedRGFGreenSolver) = rgf_groups(s.layout)
+
+function rgf_select_layout(groups, h, contacts, invgreen, nphysical)
+    bs = blockstructure(h)
+    function layout_for(sites)
+        orbitals = [[j for i in group for j in flatrange(bs, i)] for group in sites]
+        return rgf_initial_layout(invgreen, orbitals, nphysical)
+    end
+    if !isnothing(groups) && !ismissing(groups)
+        layout = layout_for(rgf_site_groups(groups, unflatsize(bs)))
+    elseif !has_selfenergy(contacts)
+        layout = layout_for(rgf_breadth_first_slices(h[unflat()], contacts))
+    else
+        neighbors = rgf_site_adjacency(h[unflat()])
+        weights = [length(flatrange(bs, i)) for i in eachindex(neighbors)]
+        footprints = [collect(siteindices(only(cellsdict(contacts, i))))
+                      for (i, se) in enumerate(selfenergies(contacts)) if has_selfenergy(se)]
+        sites, sites´ = rgf_contact_slices(neighbors, rgf_components(neighbors), footprints, weights)
+        layout = layout_for(sites)
+        if !isnothing(sites´)
+            layout´ = layout_for(sites´)
+            cost(l) = sum(g -> Int128(length(g))^3, l.groups)
+            cost(layout´) < cost(layout) && (layout = layout´)
+        end
+    end
+    return layout
+end
 
 function rgf_apply(groups, h::AbstractHamiltonian0D, contacts::Contacts)
-    bs = blockstructure(h)
-    sites = if isnothing(groups) || ismissing(groups)
-        rgf_breadth_first_slices(h[unflat()], contacts)
-    else
-        rgf_site_groups(groups, unflatsize(bs))
-    end
-    orbitals = [[j for i in group for j in flatrange(bs, i)] for group in sites]
     invgreen, ωdiag, contactinds, mergedinds = rgf_inverse_green(h, contacts)
-    layout = rgf_initial_layout(invgreen, orbitals, length(ωdiag))
+    layout = rgf_select_layout(groups, h, contacts, invgreen, length(ωdiag))
     return AppliedRGFGreenSolver(invgreen, ωdiag, layout, contactinds, mergedinds)
 end
 

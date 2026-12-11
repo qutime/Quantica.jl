@@ -69,8 +69,9 @@ The currently implemented `GreenSolvers` (abbreviated as `GS`) are the following
 
 - `GS.RGF(; slices = missing)`
 
-  For bounded devices, including devices with contacts. The solver builds slices by
-  breadth-first traversal or accepts ordered groups of site indices. It combines slices
+  For bounded devices, including devices with contacts. Physical contacts define the
+  partition boundaries. Closed and marker-only devices use breadth-first layers.
+  You can also supply ordered groups of site indices. The solver combines slices
   when a longer-range hopping or contact requires it. Recursive sweeps are particularly
   useful when the device has many narrow slices.
 

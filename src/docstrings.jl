@@ -1832,8 +1832,15 @@ possible keyword arguments are
 
 - `GS.SparseLU()` : Direct inversion solver for 0D Hamiltonians using a `SparseArrays.lu(hmat)` factorization
 - `GS.RGF(; slices = missing)` computes Green blocks for bounded (0D) devices by recursive
-  sweeps. By default it builds breadth-first layers of sites. To set the order, provide a
-  collection of nonempty groups of site indices that covers each site exactly once.
+  sweeps. Two disjoint physical contact footprints define the ends of a Wimmer–Richter
+  partition of the hopping graph. With one footprint, the opposite end is a site
+  farthest from it in hopping steps. Overlapping footprints form one boundary group.
+  For three or more disjoint contact groups in a component,
+  the solver compares two layouts at construction and minimizes the sum of their
+  cubed block widths, including auxiliary orbitals.
+  Closed devices and devices with only `attach(nothing; ...)` markers use breadth-first
+  layers. To set the order yourself, pass nonempty groups covering each site exactly once,
+  for example `GS.RGF(slices = [[1], [2, 3], [4]])` for a four-site device.
   Each site retains all its orbitals. The solver merges slice intervals as needed for
   longer-range bonds and nonlocal contact self-energies. Narrow slices favor this solver.
 - `GS.Spectrum(; spectrum_kw...)` : Diagonalization solver for 0D AbstractHamiltonians using `spectrum(h; spectrum_kw...)`

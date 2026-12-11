@@ -293,6 +293,126 @@ end
     end
 end
 
+function rgf_test_partition(groups, adjacency, component)
+    @test all(!isempty, groups)
+    @test sort(vcat(groups...)) == sort(component)
+    levels = zeros(Int, length(adjacency))
+    for (level, group) in enumerate(groups), site in group
+        levels[site] = level
+    end
+    @test all(abs(levels[i] - levels[j]) <= 1 for i in component for j in adjacency[i])
+    return levels
+end
+
+function rgf_test_layout(g)
+    applied = solver(g)
+    invgreen = Quantica.inverse_green(applied)
+    A = Quantica.matrix(invgreen)
+    groups = Quantica.rgf_groups(applied)
+    @test all(!isempty, groups)
+    @test sort(vcat(groups...)) == collect(axes(A, 1))
+    levels = zeros(Int, size(A, 1))
+    for (level, group) in enumerate(groups), orbital in group
+        levels[orbital] = level
+    end
+    rows = Quantica.rowvals(A)
+    @test all(
+        abs(levels[rows[ptr]] - levels[col]) <= 1
+        for col in axes(A, 2) for ptr in Quantica.nzrange(A, col)
+    )
+    return groups
+end
+
+function rgf_test_finalized_candidates(g, h, components, footprints)
+    adjacency = Quantica.rgf_site_adjacency(h[unflat()])
+    bs = Quantica.blockstructure(h)
+    weights = [length(Quantica.flatrange(bs, i)) for i in 1:Quantica.unflatsize(bs)]
+    twoseed, allone =
+        Quantica.rgf_contact_slices(adjacency, components, footprints, weights)
+    candidates = (twoseed, allone)
+    invgreen = Quantica.inverse_green(solver(g))
+    layouts = map(candidates) do candidate
+        isnothing(candidate) && return nothing
+        orbitals = [
+            [j for i in group for j in Quantica.flatrange(bs, i)] for group in candidate
+        ]
+        Quantica.rgf_initial_layout(invgreen, orbitals, Quantica.flatsize(h))
+    end
+    return layouts
+end
+
+rgf_test_score(layout) = sum(length(group)^3 for group in Quantica.rgf_groups(layout))
+
+@testset "RGF Wimmer-Richter partitioning" begin
+    chain = [
+        [2],
+        [1, 3],
+        [2, 4],
+        [3, 5],
+        [4, 6],
+        [5, 7],
+        [6],
+    ]
+    component = collect(1:7)
+    groups = Quantica.rgf_bisect(chain, component, [1], [7], ones(Int, 7))
+    @test groups == [[i] for i in component]
+    @test rgf_test_partition(groups, chain, component) == component
+    @test Quantica.rgf_bisect(chain, component, [1], [7], ones(Int, 7)) == groups
+
+    # Sites 2 and 4 are forced into the same half. Their combined orbital weight exceeds
+    # the ideal target, but the four-level partition must remain structurally valid.
+    forced = [[2, 4], [1, 3, 4], [2, 4, 5], [1, 2, 3], [3]]
+    weights = [1, 1, 1, 4, 1]
+    groups = Quantica.rgf_bisect(forced, collect(1:5), [1], [5], weights)
+    @test groups == [[1], [2, 4], [3], [5]]
+    @test [sum(weights[i] for i in group) for group in groups] == [1, 5, 1, 1]
+    rgf_test_partition(groups, forced, collect(1:5))
+
+    # The first recursive half targets one of three interior levels. Site 6 has two
+    # orbitals, so it balances the first interior level exactly with site 2.
+    weighted = [
+        [2],
+        [1, 3],
+        [2, 4, 6, 7],
+        [3, 5],
+        [4],
+        [3],
+        [3],
+    ]
+    weights = [1, 1, 1, 1, 1, 2, 4]
+    groups = Quantica.rgf_bisect(weighted, collect(1:7), [1], [5], weights)
+    @test sum(weights[i] for i in groups[2]) == 3
+    @test 6 in groups[2]
+    @test 7 in groups[3]
+    rgf_test_partition(groups, weighted, collect(1:7))
+
+    adjacent = [[2, 3], [1, 4], [1], [2]]
+    groups = Quantica.rgf_bisect(adjacent, collect(1:4), [1], [2], ones(Int, 4))
+    @test groups == [[1, 3], [2, 4]]
+    rgf_test_partition(groups, adjacent, collect(1:4))
+
+    twoseed, allone = Quantica.rgf_contact_slices(
+        chain, [component], [[1, 2], [2, 3], [7]], ones(Int, 7)
+    )
+    @test isnothing(allone)
+    @test Set(first(twoseed)) == Set((1, 2, 3))
+    @test last(twoseed) == [7]
+    rgf_test_partition(twoseed, chain, component)
+
+    twoseed, allone = Quantica.rgf_contact_slices(
+        chain, [component], [[1], [4], [7]], ones(Int, 7)
+    )
+    @test !isnothing(allone)
+    rgf_test_partition(twoseed, chain, component)
+    rgf_test_partition(allone, chain, component)
+
+    covered, alternate = Quantica.rgf_contact_slices(
+        chain, [component], [component], ones(Int, 7)
+    )
+    @test covered == [component]
+    @test isnothing(alternate)
+end
+
 @testset "RGF finite devices and slice layouts" begin
     hsingle = LP.linear() |>
         hamiltonian(onsite(SA[0.2 0.1im; -0.1im -0.3]), orbitals = 2) |>
@@ -350,6 +470,184 @@ end
     end
 end
 
+@testset "RGF automatic contact selection" begin
+    h = LP.linear() |> onsite(0.2) - hopping(0.7) |> supercell(5) |> supercell
+
+    bare = greenfunction(h, GS.RGF())
+    @test rgf_test_layout(bare) == [[1], [2], [3], [4], [5]]
+
+    ohmarker = h |> attach(nothing, region = r -> r[1] == 2)
+    gmarker = greenfunction(ohmarker, GS.RGF())
+    @test ncontacts(gmarker) == 1
+    @test rgf_test_layout(gmarker) == [[3], [2, 4], [1, 5]]
+
+    physical = @onsite(ω -> -0.25im)
+    oh = ohmarker |> attach(physical, region = r -> r[1] == 0)
+    grgf = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    @test ncontacts(grgf) == 2
+    @test rgf_test_layout(grgf) == [[1], [2], [3], [4], [5]]
+    ω = 0.35 + 0.15im
+    for i in 1:2, j in 1:2
+        @test grgf(ω)[i, j] ≈ glu(ω)[i, j]
+    end
+
+    explicit = [[1, 2], [3], [4, 5]]
+    gexplicit = greenfunction(oh, GS.RGF(slices = explicit))
+    @test rgf_test_layout(gexplicit) == explicit
+
+    ohcovered = h |> attach(physical, region = Returns(true))
+    gcovered = greenfunction(ohcovered, GS.RGF())
+    @test rgf_test_layout(gcovered) == [collect(1:5)]
+end
+
+@testset "RGF angled and overlapping contacts" begin
+    h = LP.square() |> onsite(0.2) - hopping(0.7) |>
+        supercell(3, 3) |> supercell
+    left = @onsite(ω -> 0.05 - 0.2im)
+    top = @onsite(ω -> -0.03 - 0.15im)
+    oh = h |>
+        attach(left, region = r -> r[1] == 0 && r[2] < 2) |>
+        attach(top, region = r -> r[2] == 2 && r[1] > 0)
+    grgf = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    groups = rgf_test_layout(grgf)
+    @test first(groups) == [1, 2]
+    @test last(groups) == [6, 9]
+    @test rgf_test_layout(greenfunction(oh, GS.RGF())) == groups
+
+    ω = 0.4 + 0.2im
+    grgfω, gluω = grgf(ω), glu(ω)
+    for i in 1:2, j in 1:2
+        @test size(grgfω[i, j]) == (2, 2)
+        @test grgfω[i, j] ≈ gluω[i, j]
+    end
+
+    ohoverlap = h |>
+        attach(left, region = r -> r[1] == 0) |>
+        attach(top, region = r -> r[2] == 2)
+    goverlap = greenfunction(ohoverlap, GS.RGF())
+    gluoverlap = greenfunction(ohoverlap, GS.SparseLU())
+    groups = rgf_test_layout(goverlap)
+    @test Set(first(groups)) == Set((1, 2, 3, 6, 9))
+    goverlapω, gluoverlapω = goverlap(ω), gluoverlap(ω)
+    for i in 1:2, j in 1:2
+        @test size(goverlapω[i, j]) == (3, 3)
+        @test goverlapω[i, j] ≈ gluoverlapω[i, j]
+    end
+end
+
+@testset "RGF finalized multiterminal candidates" begin
+    h = LP.square() |> onsite(0.2) - hopping(0.7) |>
+        supercell(3, 3) |> supercell
+    contact = @onsite(ω -> -0.2im)
+    oh = h |>
+        attach(contact, region = r -> r == SA[0, 1]) |>
+        attach(contact, region = r -> r == SA[2, 1]) |>
+        attach(contact, region = r -> r == SA[1, 0]) |>
+        attach(contact, region = r -> r == SA[1, 2])
+    grgf = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    components = [collect(1:9)]
+    footprints = [[2], [8], [4], [6]]
+    twoseed, allone = rgf_test_finalized_candidates(grgf, h, components, footprints)
+    @test rgf_test_score(twoseed) < rgf_test_score(allone)
+    @test rgf_test_layout(grgf) == Quantica.rgf_groups(twoseed)
+
+    ω = 0.45 + 0.2im
+    grgfω, gluω = grgf(ω), glu(ω)
+    for i in 1:4, j in 1:4
+        @test size(grgfω[i, j]) == (1, 1)
+        @test grgfω[i, j] ≈ gluω[i, j]
+    end
+
+    lat = lattice(
+        sublat(SA[0, 0], name = :s1),
+        sublat(SA[0, 1], name = :s2),
+        sublat(SA[0, 2], name = :s3),
+        sublat(SA[1, 0], name = :s4),
+        sublat(SA[1, 1], name = :s5),
+        sublat(SA[1, 2], name = :s6),
+        sublat(SA[2, 0], name = :s7),
+        sublat(SA[2, 1], name = :s8),
+        sublat(SA[2, 2], name = :s9),
+    )
+    weights = (1, 1, 1, 1, 1, 3, 1, 1, 5)
+    hweighted = hamiltonian(
+        lat, onsite(0.2I) - hopping(0.7I, range = (0.9, 1.1)), orbitals = weights
+    )
+    ohweighted = hweighted |>
+        attach(contact, region = r -> r == SA[0, 1]) |>
+        attach(contact, region = r -> r == SA[2, 1]) |>
+        attach(contact, region = r -> r == SA[1, 0]) |>
+        attach(contact, region = r -> r == SA[1, 2])
+    gweighted = greenfunction(ohweighted, GS.RGF())
+    twoseed, allone =
+        rgf_test_finalized_candidates(gweighted, hweighted, components, footprints)
+    @test rgf_test_score(twoseed) == rgf_test_score(allone)
+    @test rgf_test_layout(gweighted) == Quantica.rgf_groups(twoseed)
+end
+
+@testset "RGF finalized all-one candidate" begin
+    lat = lattice(
+        (sublat(x, name = Symbol(:s, i)) for (i, x) in
+         enumerate((-3, -2, 0, 1, 2, 3, 4, 5, 6)))...
+    )
+    h = hamiltonian(lat, onsite(0.2) - hopping(0.7, range = (0.9, 1.1)))
+    contact = @onsite(ω -> -0.2im)
+    glead = LP.linear() |> onsite(0.4) - hopping(1) |>
+        greenfunction(GS.Schur(boundary = 0))
+    oh = h |>
+        attach(contact, region = r -> r[1] == 0) |>
+        attach(contact, region = r -> r[1] == 3) |>
+        attach(
+            glead, hopping(0.6, range = Inf),
+            region = r -> r[1] == -3 || r[1] == 6,
+        )
+    grgf = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+
+    components = [[1, 2], collect(3:9)]
+    footprints = [[3], [6], [1, 9]]
+    adjacency = Quantica.rgf_site_adjacency(h[unflat()])
+    sites, sites´ = Quantica.rgf_contact_slices(
+        adjacency, components, footprints, ones(Int, 9)
+    )
+    rawscore(groups) = sum(length(group)^3 for group in groups)
+    @test rawscore(sites) < rawscore(sites´)
+
+    twoseed, allone = rgf_test_finalized_candidates(grgf, h, components, footprints)
+    @test rgf_test_score(allone) < rgf_test_score(twoseed)
+    @test rgf_test_layout(grgf) == Quantica.rgf_groups(allone)
+    ω = 0.4 + 0.2im
+    @test Matrix(grgf(ω)[:, :]) ≈ Matrix(glu(ω)[:, :])
+end
+
+@testset "RGF uncontacted component" begin
+    lat = lattice(
+        sublat(0, name = :a),
+        sublat(1, name = :b),
+        sublat(4, name = :c),
+        sublat(5, name = :d),
+    )
+    h = hamiltonian(lat, onsite(0.2) - hopping(0.7, range = (0.9, 1.1)))
+    physical = @onsite(ω -> -0.2im)
+    oh = h |>
+        attach(physical, region = r -> r[1] == 0) |>
+        attach(nothing, region = r -> r[1] == 4)
+    grgf = greenfunction(oh, GS.RGF())
+    glu = greenfunction(oh, GS.SparseLU())
+    @test rgf_test_layout(grgf) == [[1], [2], [3], [4]]
+
+    ω = 0.4 + 0.2im
+    grgfω, gluω = grgf(ω), glu(ω)
+    for i in 1:2, j in 1:2
+        @test grgfω[i, j] ≈ gluω[i, j]
+    end
+    @test iszero(grgfω[1, 2])
+    @test iszero(grgfω[2, 1])
+end
+
 @testset "RGF coherent and directional regular contacts" begin
     h = LP.linear() |> onsite(0.15) - hopping(0.8) |> supercell(5) |> supercell
     spanning = @onsite((ω; γ = 0.2) -> 0.1 - im * γ) +
@@ -362,6 +660,7 @@ end
     grgf = greenfunction(oh, GS.RGF(slices = groups))
     gauto = greenfunction(oh, GS.RGF())
     glu = greenfunction(oh, GS.SparseLU())
+    rgf_test_layout(gauto)
     allsites = sites((), 1:5)
     H = Matrix(h[()])
 
@@ -381,8 +680,11 @@ end
 
     grgf0 = grgf(ω0; λ = 0)
     grgf1 = grgf(ω1; λ = 1)
+    gauto0 = gauto(ω0; λ = 0)
+    gauto1 = gauto(ω1; λ = 1)
     @test Matrix(grgf1[allsites, allsites]) ≈ expected1
-    @test Matrix(gauto(ω1; λ = 1)[allsites, allsites]) ≈ expected1
+    @test Matrix(gauto0[allsites, allsites]) ≈ expected0
+    @test Matrix(gauto1[allsites, allsites]) ≈ expected1
     # Query the first result after the second call to catch aliased reconstruction data.
     @test Matrix(grgf0[allsites, allsites]) ≈ expected0
 
@@ -424,6 +726,7 @@ end
     grgf = greenfunction(oh, GS.RGF(slices = groups))
     gauto = greenfunction(oh, GS.RGF())
     glu = greenfunction(oh, GS.SparseLU())
+    rgf_test_layout(gauto)
     ω = 0.3 + 0.2im
 
     gluω = Quantica.call!(glu, ω)
